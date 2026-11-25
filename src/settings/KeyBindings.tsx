@@ -276,7 +276,7 @@ export function KeyBindingsEditor() {
       </ul>
       {delayed.size > 0 && (
         <p className="text-xs text-muted">
-          {[...delayed].map(keyLabel).join(', ')} {delayed.size === 1 ? 'has' : 'have'} both a press and a hold action, so the press action
+          {[...delayed].map((k) => keyLabel(k)).join(', ')} {delayed.size === 1 ? 'has' : 'have'} both a press and a hold action, so the press action
           runs when the key is released.
         </p>
       )}

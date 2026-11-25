@@ -3,6 +3,7 @@ import type { Annotation, ShapeAnnotation, StampAnnotation, StrokeAnnotation, Te
 import {
   bboxNorm,
   distToSegment,
+  eraseAlong,
   eraseStroke,
   fromLocal,
   HAIRPIN_HEIGHT,
@@ -187,6 +188,24 @@ describe('hit testing', () => {
 })
 
 describe('eraser', () => {
+  it('sweeps along a segment: cuts ink it crosses, removes other items it touches, skips what is not erasable', () => {
+    const a = stroke([{ x: 0.2, y: 0.1 }, { x: 0.2, y: 0.9 }], 0.002)
+    const b = { ...stroke([{ x: 0.6, y: 0.1 }, { x: 0.6, y: 0.9 }], 0.002), id: 'b', layer: 'hidden' }
+    const far = { ...stroke([{ x: 0.1, y: 0.95 }, { x: 0.9, y: 0.95 }], 0.002), id: 'far' }
+    const o = { radius: 0.01, aspect: 1, newId, erasable: (it: Annotation) => it.layer !== 'hidden' }
+    // One fast sweep across both vertical strokes, far longer than the eraser is wide.
+    const cut = eraseAlong([a, b, far], { x: 0.05, y: 0.5 }, { x: 0.95, y: 0.5 }, { ...o, mode: 'stroke' })!
+    expect(cut.filter((i) => i.type === 'pen' && i.points[0].x === 0.2)).toHaveLength(2)
+    expect(cut).toContain(b)
+    expect(cut).toContain(far)
+    // Object mode takes the whole stroke.
+    expect(eraseAlong([a, far], { x: 0.05, y: 0.5 }, { x: 0.95, y: 0.5 }, { ...o, mode: 'object' })).toEqual([far])
+    // Nothing touched: null, so callers can tell.
+    expect(eraseAlong([a, far], { x: 0.4, y: 0.3 }, { x: 0.5, y: 0.3 }, { ...o, mode: 'stroke' })).toBeNull()
+    // A single point (from = to) erases there.
+    expect(eraseAlong([a], { x: 0.2, y: 0.5 }, { x: 0.2, y: 0.5 }, { ...o, mode: 'object' })).toEqual([])
+  })
+
   it('leaves untouched strokes alone', () => {
     const s = stroke([{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.1 }])
     expect(eraseStroke(s, { x: 0.8, y: 0.8 }, 0.01, 1, newId)).toBeNull()

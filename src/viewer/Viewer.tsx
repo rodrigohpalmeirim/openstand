@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AnnotationLayer, type LayerInput } from '../annotations/AnnotationLayer'
 import { usePen, usePenPresence } from '../annotations/pen'
-import { flush as flushAnnotations, redo as redoAnnotation, resetHistory, undo as undoAnnotation, useAnnotUI } from '../annotations/store'
+import { flush as flushAnnotations, onHistoryStep, pageKey, redo as redoAnnotation, resetHistory, undo as undoAnnotation, useAnnotUI } from '../annotations/store'
 import { AbcView } from '../abc/AbcView'
 import { textContainerStyle } from '../chordpro/render'
 import { db, recordPlay, updateSong } from '../db/db'
@@ -25,6 +25,7 @@ import { LinkMarkers } from './LinkMarkers'
 import { PAPER, PageView } from './PageView'
 import { TEXT_BLOCK_STYLE, TEXT_PAGE_PADDING } from './textPagination'
 import { TextLayoutNotice, type TextLayoutSig } from './TextLayoutNotice'
+import { annotationPage, pagesInView, pageToReveal, stopPages } from './undoReveal'
 import { useDisplayPages, type DisplayPage } from './useDisplayPages'
 import { ViewerChrome } from './ViewerChrome'
 
@@ -199,7 +200,7 @@ export function Viewer() {
     if (!songId) return
     resetHistory()
     return () => {
-      useAnnotUI.setState({ selection: null, tempEraser: false })
+      useAnnotUI.setState({ selection: null, tempTool: null })
       // Let an open text editor commit first.
       setTimeout(() => {
         useAnnotUI.setState({ editing: null })
@@ -294,6 +295,25 @@ export function Viewer() {
     },
     [paged, stops, setV],
   )
+
+  // Undo and redo cover the whole opened song. A step that changed only pages that are off screen brings
+  // the first of them up, whoever asked for it (a binding, the palette, the toolbar).
+  const songKey = song?.id
+  useEffect(() => {
+    if (!songKey) return
+    return onHistoryStep((changed) => {
+      let visible: number[]
+      if (paged) visible = stopPages(stops[pos])
+      else {
+        const el = scrollRef.current
+        if (!el) return
+        const horizontal = mode === 'horizontalScroll'
+        visible = pagesInView(stripItems(el, horizontal), horizontal ? el.scrollLeft : el.scrollTop, horizontal ? el.clientWidth : el.clientHeight)
+      }
+      const page = pageToReveal(changed, pages.map((dp) => pageKey(songKey, dp.file.id, annotationPage(dp))), visible)
+      if (page !== null) goToPage(page)
+    })
+  }, [songKey, pages, paged, stops, pos, mode, goToPage])
 
   // Keep the same page in view when the layout changes (display mode, two-page turn, text reflow):
   // positions are stop indexes in paged modes and page indexes in scroll modes.
@@ -553,16 +573,17 @@ export function Viewer() {
           if (s.display.performanceLock) return toast('Performance lock is on')
           setV({ annotating: !useViewer.getState().annotating, toolbar: true })
         },
-        // Bound to gestures, keys and pedals: with nothing to undo or redo they stay silent.
-        undoAnnotation: () => {
+        // Bound to gestures, keys and pedals: with nothing to undo or redo they stay silent. So does a key in
+        // the annotation mode (Ctrl+Z…), where the toolbar's buttons show what happened.
+        undoAnnotation: (src) => {
           if (locked()) return
           const label = undoAnnotation()
-          if (label) toast(`Undid: ${label}`)
+          if (label && !(src === 'key' && useViewer.getState().annotating)) toast(`Undid: ${label}`)
         },
-        redoAnnotation: () => {
+        redoAnnotation: (src) => {
           if (locked()) return
           const label = redoAnnotation()
-          if (label) toast(`Redid: ${label}`)
+          if (label && !(src === 'key' && useViewer.getState().annotating)) toast(`Redid: ${label}`)
         },
         goBack: () => {
           const v = useViewer.getState()
@@ -914,7 +935,7 @@ export function DisplayPageView({ dp, index, size, ctx, priority = true, clip }:
         <AnnotationLayer
           songId={ctx.song.id}
           fileId={dp.file.id}
-          page={dp.type === 'file' ? dp.page : dp.type === 'text' ? 1000 + dp.page : dp.type === 'abc' ? 2000 + (dp.page ?? 0) : -1}
+          page={annotationPage(dp)}
           input={ctx.ink}
           show={ctx.showAnnotations || ctx.annotating}
         />

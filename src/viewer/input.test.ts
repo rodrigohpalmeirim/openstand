@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PEN_TIMING, usePenPresence } from '../annotations/pen'
 import { DEFAULT_SETTINGS, useSettings, type KeyBinding, type TouchZone } from '../state/settings'
 import { onAction, type ActionId } from './actions'
-import { claimKey, ignorePointer, isTyping, keyBindingHandlers, keyId, stageRole, useStageGestures, zoneAreas, type StageMode } from './input'
+import { claimKey, ignorePointer, isTyping, keyBindingHandlers, keyHint, keyId, keyLabel, stageRole, useStageGestures, zoneAreas, type StageMode } from './input'
 
 const key = (type: 'keydown' | 'keyup', code: string, opts: KeyboardEventInit = {}) => new KeyboardEvent(type, { code, key: code, ...opts })
 
@@ -64,6 +64,79 @@ describe('keyBindingHandlers', () => {
     vi.advanceTimersByTime(600)
     h.up(key('keyup', 'Space'))
     expect(ran).toEqual(['prevPage'])
+  })
+})
+
+describe('undo and redo shortcuts', () => {
+  let ran: ActionId[]
+  let h: ReturnType<typeof keyBindingHandlers>
+  const z = (opts: KeyboardEventInit = {}, code = 'KeyZ') => new KeyboardEvent('keydown', { code, key: code === 'KeyZ' ? 'z' : 'y', cancelable: true, ...opts })
+
+  beforeEach(() => {
+    ran = []
+    h = keyBindingHandlers((a) => ran.push(a))
+    useSettings.getState().reset()
+  })
+  afterEach(() => h.dispose())
+
+  it('the default bindings undo on Ctrl/⌘+Z and redo on Ctrl/⌘+Shift+Z and Ctrl+Y', () => {
+    for (const e of [z({ ctrlKey: true }), z({ metaKey: true }), z({ ctrlKey: true, shiftKey: true }), z({ metaKey: true, shiftKey: true }), z({ ctrlKey: true }, 'KeyY')]) {
+      h.down(e)
+      expect(e.defaultPrevented).toBe(true)
+    }
+    expect(ran).toEqual(['undoAnnotation', 'undoAnnotation', 'redoAnnotation', 'redoAnnotation', 'redoAnnotation'])
+    // A bare Z is nobody's.
+    h.down(z())
+    expect(ran).toHaveLength(5)
+  })
+
+  it('one press undoes once; holding the key repeats, as it did in the annotation toolbar', () => {
+    h.down(z({ ctrlKey: true }))
+    h.up(new KeyboardEvent('keyup', { code: 'KeyZ', key: 'z', ctrlKey: true }))
+    expect(ran).toEqual(['undoAnnotation'])
+    h.down(z({ ctrlKey: true }))
+    h.down(z({ ctrlKey: true, repeat: true }))
+    h.down(z({ ctrlKey: true, repeat: true }))
+    expect(ran).toEqual(['undoAnnotation', 'undoAnnotation', 'undoAnnotation', 'undoAnnotation'])
+  })
+
+  it('other actions never repeat, and neither does undo on a key that also has a hold binding', () => {
+    useSettings.getState().setIn('pageTurn', { debounceMs: 0, keys: [{ key: 'PageDown', action: 'nextPage' }, { key: 'KeyU', action: 'undoAnnotation' }, { key: 'KeyU', action: 'redoAnnotation', long: true }] })
+    h.down(new KeyboardEvent('keydown', { code: 'PageDown', key: 'PageDown' }))
+    h.down(new KeyboardEvent('keydown', { code: 'PageDown', key: 'PageDown', repeat: true }))
+    expect(ran).toEqual(['nextPage'])
+    h.down(new KeyboardEvent('keydown', { code: 'KeyU', key: 'u' }))
+    h.down(new KeyboardEvent('keydown', { code: 'KeyU', key: 'u', repeat: true }))
+    h.up(new KeyboardEvent('keyup', { code: 'KeyU', key: 'u' }))
+    expect(ran).toEqual(['nextPage', 'undoAnnotation'])
+  })
+
+  it("in a text field the shortcut stays the field's own undo", () => {
+    const area = document.createElement('textarea')
+    document.body.append(area)
+    const e = z({ ctrlKey: true, bubbles: true })
+    area.addEventListener('keydown', h.down)
+    area.dispatchEvent(e)
+    expect(ran).toEqual([])
+    expect(e.defaultPrevented).toBe(false)
+    area.remove()
+  })
+
+  it('labels modifier shortcuts, with ⌘ for Meta on Apple keyboards', () => {
+    expect(keyLabel('Ctrl+KeyZ', false)).toBe('Ctrl + Z')
+    expect(keyLabel('Ctrl+Shift+KeyZ', false)).toBe('Ctrl + Shift + Z')
+    expect(keyLabel('Meta+Shift+KeyZ', false)).toBe('Meta + Shift + Z')
+    expect(keyLabel('Meta+Shift+KeyZ', true)).toBe('⌘ + Shift + Z')
+  })
+
+  it('hints the shortcut that fits the keyboard, or nothing when the action has no key', () => {
+    const keys = DEFAULT_SETTINGS.pageTurn.keys
+    expect(keyHint('undoAnnotation', keys, false)).toBe('Ctrl + Z')
+    expect(keyHint('undoAnnotation', keys, true)).toBe('⌘ + Z')
+    expect(keyHint('redoAnnotation', keys, false)).toBe('Ctrl + Shift + Z')
+    expect(keyHint('redoAnnotation', keys, true)).toBe('⌘ + Shift + Z')
+    expect(keyHint('undoAnnotation', [{ key: 'Meta+KeyZ', action: 'undoAnnotation' }], false)).toBe('Meta + Z')
+    expect(keyHint('undoAnnotation', [{ key: 'KeyU', action: 'undoAnnotation', long: true }], false)).toBe('')
   })
 })
 

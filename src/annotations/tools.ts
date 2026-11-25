@@ -1,4 +1,5 @@
 /** Annotation tools, their settings and defaults. Sizes are in thousandths of the page (see SIZE_UNITS). */
+import type { PenButton } from '../state/settings'
 
 export type ToolId =
   | 'pen'
@@ -148,3 +149,10 @@ export function pushRecent(recent: string[], color: string, max = 8): string[] {
   if (PALETTE.includes(c)) return recent
   return [c, ...recent.filter((r) => r.toLowerCase() !== c)].slice(0, max)
 }
+
+/** The choices for the pen's side button (`annotations.penButton`), as the settings and the toolbar show them. */
+export const PEN_BUTTON_OPTIONS: { value: PenButton; label: string }[] = [
+  { value: 'eraser', label: 'Erase' },
+  { value: 'select', label: 'Select' },
+  { value: 'none', label: 'Nothing' },
+]

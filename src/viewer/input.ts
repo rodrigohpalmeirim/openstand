@@ -66,12 +66,25 @@ const KEY_NAMES: Record<string, string> = {
   Enter: 'Enter',
 }
 
-/** Human-readable label for a stored key id such as "Shift+KeyN" or "PageDown". */
-export function keyLabel(id: string): string {
+const isApple = () => typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
+
+/** Human-readable label for a stored key id such as "Shift+KeyN", "Ctrl+KeyZ" or "PageDown". */
+export function keyLabel(id: string, apple = isApple()): string {
   return id
     .split('+')
-    .map((part) => KEY_NAMES[part] ?? part.replace(/^(Key|Digit|Numpad)/, ''))
+    .map((part) => (part === 'Meta' && apple ? '⌘' : (KEY_NAMES[part] ?? part.replace(/^(Key|Digit|Numpad)/, ''))))
     .join(' + ')
+}
+
+/**
+ * The key to show next to a button that runs `action` ("Ctrl + Z"), or '' when none is bound: the first
+ * press binding, preferring ⌘ shortcuts on Apple keyboards and skipping them elsewhere.
+ */
+export function keyHint(action: ActionId, keys: KeyBinding[], apple = isApple()): string {
+  const own = keys.filter((k) => k.action === action && !k.long)
+  const meta = (k: KeyBinding) => k.key.split('+').includes('Meta')
+  const pick = apple ? (own.find(meta) ?? own[0]) : (own.find((k) => !meta(k)) ?? own[0])
+  return pick ? keyLabel(pick.key, apple) : ''
 }
 
 /** Shared across touch and pedals so a bouncing pedal or a double tap can't turn two pages. */
@@ -109,11 +122,14 @@ export const isTyping = (t: EventTarget | null) =>
     /^(TEXTAREA|SELECT)$/.test(t.tagName) ||
     (t instanceof HTMLInputElement && (t.type === 'range' ? !pointerSliders.has(t) : !NON_TEXT_INPUTS.test(t.type))))
 
+/** A held key repeats these, as in any editor; everything else runs once per press (a pedal held down must not race through pages). */
+const REPEATS: ReadonlySet<ActionId> = new Set<ActionId>(['undoAnnotation', 'redoAnnotation'])
+
 /** Physical key of an event, without modifiers: keyup of a modifier has no modifier flag set. */
 const physicalKey = (e: KeyboardEvent) => (e.code && e.code !== 'Unidentified' ? e.code : e.key)
 
 /**
- * Keydowns another handler took for itself (the annotation toolbar's tool hotkeys, undo, nudging a
+ * Keydowns another handler took for itself (the annotation toolbar's tool hotkeys, copy/paste, nudging a
  * selection): the binding for that key must not run as well. Claim from a listener that runs before the
  * bindings' one, which is on the window in the bubble phase (so: on the document, or capturing).
  */
@@ -135,9 +151,12 @@ export function keyBindingHandlers(run: (a: ActionId) => void = (a) => runAction
     const binds = settings().pageTurn.keys.filter((k) => k.key === id || k.key === e.key)
     if (!binds.length) return
     e.preventDefault()
-    if (e.repeat) return
     const long = binds.find((b) => b.long)
     const short = binds.find((b) => !b.long)
+    if (e.repeat) {
+      if (!long && short && REPEATS.has(short.action)) run(short.action)
+      return
+    }
     if (!long) {
       if (short && !debounced(short.action)) run(short.action)
       return
@@ -204,8 +223,8 @@ export function stageRole(pointerType: string, m: StageMode): StageRole {
 }
 
 /**
- * Pointers the stage must not read a gesture from: a palm, or a finger that scrolled the page by hand
- * (the annotation layer does that while it holds touch-action, see `fingerMove` there).
+ * Pointers the stage must not read a gesture from: a palm on the page in the annotation mode. (A finger
+ * that scrolls the page needs none of this: the browser cancels its pointer when the pan starts.)
  */
 const deadPointers = new Set<number>()
 export function ignorePointer(pointerId: number) {

@@ -97,6 +97,27 @@ button:disabled {
   -webkit-touch-callout: none;
 }
 
+/* Invisible selectable text under a page, for the pen's side button (annotations/penButton.ts). It is
+   laid out at this size and stretched to the page by a transform. */
+.os-pen-grid {
+  position: absolute;
+  left: 0;
+  top: 0;
+  margin: 0;
+  font: 10px/10px monospace;
+  white-space: pre;
+  color: transparent;
+  overflow: clip;
+  transform-origin: 0 0;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-tap-highlight-color: transparent;
+}
+.os-pen-grid::selection {
+  background: transparent;
+  color: transparent;
+}
+
 @keyframes os-fade-in {
   from {
     opacity: 0;

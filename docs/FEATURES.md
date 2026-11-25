@@ -65,13 +65,13 @@ workspace). This table tracks where OpenStand stands. ✅ = implemented, ◐ = p
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| A pen writes while reading, no mode switch | ✅ | Fingers, pedals and keys keep navigating. A quick palette wakes when the pen hovers or touches and sleeps a few seconds after it was last seen (the tool goes back to the pen). Off under performance lock |
-| Annotate mode (full toolbar) for finger and mouse drawing | ✅ | "Stylus only" leaves fingers to navigate there too |
+| A pen writes while reading, no mode switch | ✅ | Fingers, pedals and keys keep navigating, and fingers scroll natively (with momentum) in every layout, palette up or not. A quick palette wakes when the pen hovers or touches and sleeps a few seconds after it was last seen (the tool goes back to the pen); a selection keeps it up. Off under performance lock |
+| Annotate mode (full toolbar) for finger and mouse drawing | ✅ | "Stylus only" leaves fingers to navigate and scroll there too |
 | Pen (pressure), highlighter, eraser (stroke-partial / object / box) | ✅ | |
 | Line, arrow, rectangle, ellipse, crescendo/decrescendo, text, stamps | ✅ | Stamps are original SVG artwork |
 | Select, lasso, move, resize, recolour, copy/paste | ✅ | |
-| Layers, presets/favorites, undo/redo | ✅ | Undo and redo are actions for any gesture, key or pedal; the history lasts while the song is open |
-| Palm rejection, pen eraser button | ✅ | Touches on the page are ignored while a pen touches or hovers |
+| Layers, presets/favorites, undo/redo | ✅ | Undo and redo are actions for any gesture, key or pedal; the history lasts while the song is open. A step that changed only pages that are off screen brings the first of them up |
+| Palm rejection, pen side button | ✅ | Touches on the page are ignored while a pen touches or hovers. The side button erases, selects (lasso; the selection can then be dragged, resized or deleted with the pen) or does nothing, as set; a pen's eraser end always erases. In Chrome on Android the button has to be held before the pen touches, and its path is coarse |
 | Export/print with annotations burned in | ✅ | |
 | Snipping tool, piano staff, snap to grid | ✅ | Snips work on every page type, not only PDFs |
 

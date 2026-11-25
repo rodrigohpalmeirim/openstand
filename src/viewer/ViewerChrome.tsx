@@ -116,8 +116,6 @@ export function ViewerChrome(props: Props) {
   const [scrub, setScrub] = useState<{ index: number; left: number } | null>(null)
   const isText = pages.some((p) => p.type === 'text' || p.type === 'abc')
   const narrow = useNarrow()
-  // While annotating on small screens the drawing area matters more than the title row.
-  const compactAnnot = useMedia('(max-width: 639px), (max-height: 500px)') && v.annotating
   // The full pen palette needs about 500 px; below that its least used controls fold into its menu.
   const compactPalette = useMedia('(max-width: 519px)')
   const keyText = useMemo(() => keyLabel(song, pages), [song, pages])
@@ -176,8 +174,9 @@ export function ViewerChrome(props: Props) {
           showChrome ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0',
         )}
       >
-        {compactAnnot && <div className="h-[env(safe-area-inset-top)] bg-neutral-950/85" />}
-        <div className={cx('flex items-center gap-1 bg-gradient-to-b from-black/85 to-black/60 px-2 py-1.5 backdrop-blur-md pt-[max(0.375rem,env(safe-area-inset-top))]', compactAnnot && 'hidden')}>
+        {/* While annotating the tool bar stands alone: the title row would only take space from the page. */}
+        {v.annotating && <div className="h-[env(safe-area-inset-top)] bg-neutral-950/85" />}
+        <div className={cx('flex items-center gap-1 bg-gradient-to-b from-black/85 to-black/60 px-2 py-1.5 backdrop-blur-md pt-[max(0.375rem,env(safe-area-inset-top))]', v.annotating && 'hidden')}>
           <ChromeButton label="Back to library" onClick={() => v.close()}>
             <ChevronLeft className="size-5" />
           </ChromeButton>

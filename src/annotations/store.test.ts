@@ -3,7 +3,7 @@ import { db } from '../db/db'
 import type { Annotation, StrokeAnnotation } from '../db/schema'
 import { cycleLayer, deleteLayer, getLayers, addLayer, moveLayer, setCurrentLayer } from './layers'
 import { annotationsToSVG, sortByLayer, visibleItems } from './render'
-import { commit, flush, getItems, load, pageKey, parseKey, redo, remoteChanged, replacePage, resetHistory, setItems, undo, update, useAnnotHistory } from './store'
+import { commit, flush, getItems, load, onHistoryStep, pageKey, parseKey, redo, remoteChanged, replacePage, resetHistory, setItems, undo, undoAll, update, useAnnotHistory } from './store'
 
 const mk = (id: string, layer = 'default', type: 'pen' | 'highlighter' = 'pen'): StrokeAnnotation => ({
   id,
@@ -166,6 +166,63 @@ describe('layers', () => {
     expect(sortByLayer(sorted, layers)).toBe(sorted)
     const svg = annotationsToSVG([{ ...mk('t'), layer: 'top', color: '#aa0000' }, mk('d')], 100, 100, { layers })
     expect(svg.indexOf('#123456')).toBeLessThan(svg.indexOf('#aa0000'))
+  })
+})
+
+describe('history steps are reported (the viewer shows the page they changed)', () => {
+  it('reports the pages of each undo and redo, and nothing when there is nothing to do', async () => {
+    resetHistory()
+    const k1 = pageKey('hs', 'f', 0)
+    const k2 = pageKey('hs', 'f', 1)
+    await load(k1)
+    await load(k2)
+    const seen: string[][] = []
+    const off = onHistoryStep((keys) => seen.push(keys))
+    update(k1, 'one', (items) => [...items, mk('a')])
+    commit('both', [
+      { key: k1, before: getItems(k1), after: [...getItems(k1), mk('b')] },
+      { key: k2, before: getItems(k2), after: [mk('c')] },
+    ])
+    // Committing is not a step: the page was drawn on, so it is on screen.
+    expect(seen).toEqual([])
+    undo()
+    expect(seen).toEqual([[k1, k2]])
+    undo()
+    redo()
+    expect(seen).toEqual([[k1, k2], [k1], [k1]])
+    redo()
+    expect(redo()).toBeUndefined()
+    expect(seen).toHaveLength(4)
+    off()
+    undo()
+    expect(seen).toHaveLength(4)
+    resetHistory()
+  })
+
+  it('undoAll is one step over every page it changed', async () => {
+    resetHistory()
+    const k1 = pageKey('ha', 'f', 0)
+    const k2 = pageKey('ha', 'f', 1)
+    await load(k1)
+    await load(k2)
+    update(k1, 'one', (items) => [...items, mk('a')])
+    update(k2, 'two', (items) => [...items, mk('b')])
+    update(k1, 'three', (items) => [...items, mk('c')])
+    const seen: string[][] = []
+    const off = onHistoryStep((keys) => seen.push(keys))
+    expect(undoAll()).toBe(3)
+    expect(getItems(k1)).toEqual([])
+    expect(getItems(k2)).toEqual([])
+    expect(seen).toHaveLength(1)
+    expect([...seen[0]].sort()).toEqual([k1, k2])
+    // Nothing left: no step, no report.
+    expect(undoAll()).toBe(0)
+    expect(seen).toHaveLength(1)
+    // The steps can be redone one by one, each reported on its own again.
+    redo()
+    expect(seen).toHaveLength(2)
+    off()
+    resetHistory()
   })
 })
 

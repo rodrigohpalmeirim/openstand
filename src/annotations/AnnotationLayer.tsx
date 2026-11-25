@@ -4,6 +4,8 @@
  *
  * `input` says who draws: `all` in the annotation mode (pen, mouse, and fingers unless "stylus only"),
  * `pen` while reading (a pen writes, everything else passes through to the stage), `none` shows only.
+ * Fingers that don't draw are not handled here at all: the browser scrolls the page with them, and their
+ * taps and swipes are the stage's.
  *
  * Rendering is SVG (crisp at any zoom). Committed items live in a memoised static layer; the stroke
  * being drawn goes to a separate live layer updated imperatively once per animation frame.
@@ -13,14 +15,12 @@ import { uid } from '../db/db'
 import type { Annotation, Point, SongLayers, TextAnnotation } from '../db/schema'
 import { settings, useSettings } from '../state/settings'
 import { toast } from '../ui/primitives'
-import { ZOOM_PREVIEW_ATTR } from '../viewer/api'
 import { ignorePointer } from '../viewer/input'
 import {
   bboxNorm,
   dist,
-  eraseStroke,
+  eraseAlong,
   fromLocal,
-  hitTest,
   hitTopmost,
   itemIntersectsRect,
   lassoSelect,
@@ -41,11 +41,12 @@ import {
 import { gridPath, itemAnchor, snapDelta, snapPoint, snapScale } from './grid'
 import { isVisible, setCurrentLayer, useSongLayers } from './layers'
 import { hasClipboard, paste, setClipboard, setTool, snapCell } from './ops'
-import { holdAwake, isPenPresent, penContactCount, touchBlockedByPen, usePen } from './pen'
+import { holdAwake, isPenPresent, penButtonHeld, penHoverTool, sideButtonTool, usePen } from './pen'
+import { mountPenGrid, swallowsButtonStrokes } from './penButton'
 import { isHighlight, itemNodes, nodeToMarkup, visibleItems, type SvgNode } from './render'
 import { snipRegion, writeSystemClipboard } from './snip'
 import { clampMeasures, DEFAULT_STAFF_SPACE, STAFF_SPACES } from './staff'
-import { commit, getItems, pageKey, registerEditable, saveSoon, setItems, setSelection, useAnnotUI, usePageItems, type TextEdit } from './store'
+import { clearSelection, commit, getItems, pageKey, registerEditable, saveSoon, setItems, setSelection, useAnnotUI, usePageItems, type TempTool, type TextEdit } from './store'
 import { isShapeTool, TOOL_LABEL, toolConfig, type ShapeTool, type ToolConfig, type ToolId } from './tools'
 
 /* ---------------------------------------------------------------- Helpers */
@@ -128,10 +129,23 @@ export function AnnotationLayer({ songId, fileId, page, input, show = true }: { 
   // Drawing (and hit-testing) order follows the layer list.
   const visible = useMemo(() => visibleItems(items, layers.layers), [items, layers])
   const H = size.w > 0 ? Math.round((W * size.h) / size.w * 100) / 100 : W
-  // Reading: native finger scrolling (and its momentum) stays as it is until a pen is around. Touch-action
-  // is read when a pointer lands, so a pen that hovers first is covered before it touches.
-  const penNear = usePen((p) => p.awake || p.present)
-  const holdsTouch = input === 'all' || (input === 'pen' && penNear)
+  // Only fingers that draw keep the page from panning. Everywhere else (reading, "stylus only") the page
+  // has the touch-action the viewer gave it: fingers scroll natively, momentum and all, and nothing pans
+  // while a pen is present and palms are rejected. The pen's own contact never pans (`noPenScroll`).
+  const stylusOnly = useSettings((s) => s.s.annotations.stylusOnly)
+  const holdsTouch = input === 'all' && !stylusOnly
+  // Where the browser keeps a stroke made with the pen's button held to itself, a sheet of invisible
+  // text under the page lets that stroke erase or select all the same (see penButton.ts). Not when the
+  // button is set to do nothing: then nothing on the page is selectable and the stroke is simply lost.
+  // It lies on top (the selection takes what is hit first), so it makes way for a text being typed here.
+  const buttonUsed = useSettings((s) => s.s.annotations.penButton !== 'none')
+  const penGrid = usePen((p) => p.seen) && buttonUsed && input !== 'none' && !editing && size.w > 0 && swallowsButtonStrokes()
+  const gridRef = useRef<HTMLPreElement>(null)
+  const layersNow = useRef(layers)
+  useEffect(() => {
+    layersNow.current = layers
+  }, [layers])
+  useEffect(() => (penGrid && gridRef.current && ref.current ? mountPenGrid(gridRef.current, ref.current, key, () => layersNow.current) : undefined), [penGrid, key])
 
   return (
     <div
@@ -142,6 +156,7 @@ export function AnnotationLayer({ songId, fileId, page, input, show = true }: { 
     >
       {show && size.w > 0 && <StaticLayer items={visible} H={H} hiddenId={editing?.id} />}
       {input !== 'none' && size.w > 0 && <Editor pageKey={key} songId={songId} layers={layers} visible={visible} H={H} box={size} rootRef={ref} penOnly={input === 'pen'} />}
+      {penGrid && <pre ref={gridRef} className="os-pen-grid" aria-hidden />}
     </div>
   )
 }
@@ -181,19 +196,6 @@ const SMOOTH_TOL_PX = [0, 0.3, 0.6, 1.1]
 /** Pressure change (0..1) that keeps a point when simplifying a pressure stroke. */
 const PRESSURE_TOL = 0.06
 
-/** The scroller a finger drags by hand while the layer holds touch-action. */
-function findScroller(el: HTMLElement | null): HTMLElement | null {
-  for (let n = el?.parentElement; n; n = n.parentElement) {
-    const cs = getComputedStyle(n)
-    if (/(auto|scroll)/.test(cs.overflow + cs.overflowX + cs.overflowY) && (n.scrollHeight > n.clientHeight + 1 || n.scrollWidth > n.clientWidth + 1)) {
-      // A snapping strip (horizontal scroll mode) re-snaps after every scripted step, so a drag would skip
-      // pages. Leave it alone: the swipe reaches the stage and turns the page through its binding.
-      return cs.scrollSnapType && !cs.scrollSnapType.startsWith('none') ? null : n
-    }
-  }
-  return null
-}
-
 function Editor({
   pageKey: key,
   songId,
@@ -214,11 +216,24 @@ function Editor({
   /** Reading: only a pen is handled here; touch and mouse go on to the stage untouched. */
   penOnly: boolean
 }) {
+  const here = useRef({ key, penOnly })
+  useEffect(() => {
+    here.current = { key, penOnly }
+  }, [key, penOnly])
+  // Reading: a selection lives with its page and goes when the page leaves the screen. (In the annotation
+  // mode the toolbar works on it wherever its page is.)
+  useEffect(
+    () => () => {
+      if (here.current.penOnly && useAnnotUI.getState().selection?.key === here.current.key) clearSelection()
+    },
+    [],
+  )
+
   const liveRef = useRef<SVGGElement>(null)
   const liveSvgRef = useRef<SVGSVGElement>(null)
   const cursorRef = useRef<HTMLDivElement>(null)
   const tool = useSettings((s) => s.s.annotations.tool)
-  const tempEraser = useAnnotUI((s) => s.tempEraser)
+  const tempTool = useAnnotUI((s) => s.tempTool)
   const selection = useAnnotUI((s) => (s.selection?.key === key ? s.selection : null))
   const editing = useAnnotUI((s) => (s.editing?.key === key ? s.editing : null))
   const items = usePageItems(key)
@@ -247,9 +262,8 @@ function Editor({
     let gPointer = -1
     let rect = root.getBoundingClientRect()
     let raf = 0
-    const fingers = new Map<number, { x: number; y: number }>()
-    let multi: { cx: number; cy: number } | null = null
-    let fingerScroll: { scroller: HTMLElement | null; scrolled: number; pens: number } | null = null
+    /** Fingers down while fingers draw: the first one draws, a second one makes it a pinch (the viewer's). */
+    const fingers = new Set<number>()
     /** Keeps the quick palette up while a pen gesture runs. */
     let releaseHold: (() => void) | null = null
     let penDownAt = -Infinity
@@ -396,38 +410,11 @@ function Editor({
     /* ----------------------------------------------------------- erasing */
 
     const eraseAt = (ge: Extract<Gesture, { kind: 'erase' }>, p: Point) => {
-      const a = aspect()
-      const radius = ge.cfg.size / 2000
-      const mode = ge.cfg.eraser ?? 'stroke'
       const L = live.current.layers
-      // Walk from the last position so fast sweeps don't skip strokes.
-      const lp = toLocal(ge.last, a)
-      const cp = toLocal(p, a)
-      const steps = Math.max(1, Math.ceil(dist(lp, cp) / Math.max(radius / 2, 1e-4)))
-      let work = ge.work
-      let changed = false
-      for (let s = 1; s <= steps; s++) {
-        const c = fromLocal({ x: lp.x + ((cp.x - lp.x) * s) / steps, y: lp.y + ((cp.y - lp.y) * s) / steps }, a)
-        const next: Annotation[] = []
-        for (const it of work) {
-          if (!isVisible(it, L)) {
-            next.push(it)
-            continue
-          }
-          if (mode === 'stroke' && (it.type === 'pen' || it.type === 'highlighter')) {
-            const pieces = eraseStroke(it, c, radius, a, uid)
-            if (pieces === null) next.push(it)
-            else {
-              next.push(...pieces)
-              changed = true
-            }
-          } else if (hitTest(it, c, radius, a)) changed = true
-          else next.push(it)
-        }
-        work = next
-      }
+      // From the last position, so fast sweeps don't skip strokes.
+      const work = eraseAlong(ge.work, ge.last, p, { radius: ge.cfg.size / 2000, mode: ge.cfg.eraser ?? 'stroke', aspect: aspect(), erasable: (it) => isVisible(it, L), newId: uid })
       ge.last = p
-      if (changed) {
+      if (work) {
         ge.work = work
         ge.dirty = true
       }
@@ -470,55 +457,12 @@ function Editor({
       }
     }
 
-    /* ---------------------------------------------------------- fingers */
-
-    // Fingers that don't draw scroll the page by hand: with touch-action none nothing scrolls natively.
-    // Taps, swipes and every other finger gesture are the stage's (the user's bindings).
-
-    const centroid = () => {
-      const pts = [...fingers.values()]
-      return { cx: pts.reduce((s, p) => s + p.x, 0) / pts.length, cy: pts.reduce((s, p) => s + p.y, 0) / pts.length }
-    }
-
-    const fingerDown = (e: PointerEvent) => {
-      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (fingers.size >= 2) {
-        if (g?.touch) cancelGesture()
-        multi = centroid()
-      }
-      fingerScroll = { scroller: findScroller(root), scrolled: 0, pens: penContactCount() }
-    }
-
-    const fingerMove = (e: PointerEvent) => {
-      const f = fingers.get(e.pointerId)
-      if (!f) return
-      const dx = e.clientX - f.x
-      const dy = e.clientY - f.y
-      f.x = e.clientX
-      f.y = e.clientY
-      // A pen touched down (on any page) since these fingers landed: they are a resting hand and scroll nothing more.
-      if (fingerScroll && fingerScroll.pens !== penContactCount() && settings().annotations.palmRejection) return
-      if (multi) {
-        const { cx, cy } = centroid()
-        // The viewer's pinch zoom pans too while it previews; scrolling here would fight it.
-        const sc = fingerScroll?.scroller
-        if (sc && !sc.hasAttribute(ZOOM_PREVIEW_ATTR)) sc.scrollBy(-(cx - multi.cx), -(cy - multi.cy))
-        multi = { cx, cy }
-      } else if (fingerScroll?.scroller) {
-        const s = fingerScroll.scroller
-        const before = s.scrollLeft + s.scrollTop
-        s.scrollBy(-dx, -dy)
-        const was = fingerScroll.scrolled
-        fingerScroll.scrolled += Math.abs(s.scrollLeft + s.scrollTop - before)
-        // A drag that scrolled the page is not also a swipe or a tap.
-        if (was <= 20 && fingerScroll.scrolled > 20) ignorePointer(e.pointerId)
-      }
-    }
-
-    const fingerUp = (e: PointerEvent) => {
-      fingers.delete(e.pointerId)
-      // The fingers still down carry on from where they are (no jump to the new midpoint).
-      if (multi) multi = fingers.size ? centroid() : null
+    /** On the selection: one of its handles, or anywhere in its box. */
+    const selectionAt = (p: Point, touch: boolean): boolean => {
+      if (handleAt(p, touch)) return true
+      const r = selectionRect()
+      const pad = 8 / rect.width
+      return !!r && p.x >= r.x0 - pad && p.x <= r.x1 + pad && p.y >= r.y0 - pad && p.y <= r.y1 + pad
     }
 
     /* ---------------------------------------------------------- gestures */
@@ -531,7 +475,7 @@ function Editor({
       gPointer = -1
       endHold()
       clearLive()
-      if (useAnnotUI.getState().tempEraser) useAnnotUI.setState({ tempEraser: false })
+      if (useAnnotUI.getState().tempTool) useAnnotUI.setState({ tempTool: null })
     }
 
     const endHold = () => {
@@ -543,12 +487,8 @@ function Editor({
       const s = settings().annotations
       if (e.pointerType === 'mouse' && e.button !== 0) return
 
-      if (penOnly && e.pointerType !== 'pen') {
-        // Reading: fingers and the mouse belong to the stage. Only while this layer holds touch-action
-        // (a pen is around) does a finger need scrolling by hand; a hand resting under the pen is ignored.
-        if (e.pointerType === 'touch' && root.style.touchAction === 'none' && !touchBlockedByPen(e)) fingerDown(e)
-        return
-      }
+      // Reading: fingers and the mouse belong to the stage, and the browser scrolls with the fingers.
+      if (penOnly && e.pointerType !== 'pen') return
       if (e.pointerType === 'pen') penDownAt = performance.now()
 
       if (activeTextCommit) {
@@ -565,18 +505,20 @@ function Editor({
           ignorePointer(e.pointerId)
           return
         }
-        if (s.stylusOnly || fingers.size > 0 || (g && g.touch)) {
-          // Second finger cancels a finger stroke; fingers never draw in stylus-only mode.
+        // Fingers never draw in stylus-only mode: as while reading, they scroll and are the stage's.
+        if (s.stylusOnly) return
+        fingers.add(e.pointerId)
+        if (fingers.size > 1 || (g && g.touch)) {
+          // A second finger cancels a finger stroke: two fingers pinch, which is the viewer's.
           e.preventDefault()
-          fingerDown(e)
+          if (g?.touch) cancelGesture()
           return
         }
-        fingers.set(e.pointerId, { x: e.clientX, y: e.clientY })
       } else if (g && g.touch) cancelGesture() // pen/mouse wins over a resting palm
       if (g) return
 
       e.preventDefault()
-      // Touches reach the viewer so a second finger can pinch-zoom (it cancels this stroke, see fingerDown).
+      // Touches reach the viewer so a second finger can pinch-zoom (it cancels this stroke, see above).
       // A pen or mouse stroke is nobody else's: not the stage's, not a link marker's under it.
       if (e.pointerType !== 'touch') e.stopPropagation()
       rect = root.getBoundingClientRect()
@@ -589,14 +531,25 @@ function Editor({
       if (penOnly) releaseHold = holdAwake()
       useAnnotUI.setState({ activeKey: key })
 
-      const penEraser = e.pointerType === 'pen' && ((e.buttons & 32) !== 0 || (e.buttons & 2) !== 0 || e.button === 5)
-      const t: ToolId = penEraser || useAnnotUI.getState().tempEraser ? 'eraser' : s.tool
-      const cfg = toolConfig(t, s.tools)
-      if (penEraser) useAnnotUI.setState({ tempEraser: true })
+      // What the pen's hardware asks for, for this contact: its eraser end always erases; its side button
+      // (held now, or seen held while the pen hovered) does what the user chose, which may be nothing.
+      const byPen = e.pointerType === 'pen'
+      const eraserEnd = byPen && ((e.buttons & 32) !== 0 || e.button === 5)
+      const forced: TempTool | null = eraserEnd ? 'eraser' : byPen && ((e.buttons & 2) !== 0 || penButtonHeld()) ? sideButtonTool() : null
+      const penEraser = forced === 'eraser'
+      if (forced) useAnnotUI.setState({ tempTool: forced })
       const p = norm(e)
       const touch = e.pointerType === 'touch'
 
-      if (t !== 'select' && useAnnotUI.getState().selection) useAnnotUI.setState({ selection: null })
+      let t: ToolId = forced ?? s.tool
+      const selected = useAnnotUI.getState().selection
+      if (t !== 'select' && selected) {
+        // A selection (the side button's, or one left from the select tool) is there to be used whatever
+        // the tool: a contact on it moves or resizes it. Anywhere else drops it and the tool does its work.
+        if (!forced && selected.key === key && selectionAt(p, touch)) t = 'select'
+        else useAnnotUI.setState({ selection: null })
+      }
+      const cfg = toolConfig(t, s.tools)
 
       if (t === 'pen' || t === 'highlighter') {
         ensureLayerVisible()
@@ -645,8 +598,8 @@ function Editor({
           } else {
             if (!e.shiftKey) useAnnotUI.setState({ selection: null })
             const gl: Gesture = { kind: 'lasso', pts: [p], additive: e.shiftKey, touch, holdTimer: 0, sx: e.clientX, sy: e.clientY }
-            // Long press on empty space pastes the clipboard there.
-            if (hasClipboard())
+            // Long press on empty space pastes the clipboard there (with the select tool, not the side button's lasso).
+            if (hasClipboard() && !forced)
               gl.holdTimer = window.setTimeout(() => {
                 if (g !== gl) return
                 cancelGesture()
@@ -705,15 +658,13 @@ function Editor({
     }
 
     const onMove = (e: PointerEvent) => {
-      if (fingers.has(e.pointerId) && e.pointerId !== gPointer) {
-        fingerMove(e)
-        return
-      }
+      if (fingers.has(e.pointerId) && e.pointerId !== gPointer) return
       if (penOnly && e.pointerType !== 'pen') return
       if (!g || e.pointerId !== gPointer) {
-        // Hover: eraser cursor.
+        // Hover: eraser cursor (also while the pen's hardware says the next contact erases).
         const s = settings().annotations
-        const eraser = s.tool === 'eraser' && (toolConfig('eraser', s.tools).eraser ?? 'stroke') !== 'box'
+        const held = e.pointerType === 'pen' ? penHoverTool() : null
+        const eraser = held ? held === 'eraser' : s.tool === 'eraser' && (toolConfig('eraser', s.tools).eraser ?? 'stroke') !== 'box'
         if (eraser && e.pointerType !== 'touch') {
           rect = root.getBoundingClientRect()
           showCursor(e, toolConfig('eraser', s.tools))
@@ -803,10 +754,6 @@ function Editor({
     }
 
     const onUp = (e: PointerEvent) => {
-      if (fingers.has(e.pointerId) && e.pointerId !== gPointer) {
-        fingerUp(e)
-        return
-      }
       fingers.delete(e.pointerId)
       if (!g || e.pointerId !== gPointer) return
       if (e.pointerType === 'pen') penUpAt = performance.now()
@@ -925,7 +872,7 @@ function Editor({
           commit('Resize', [{ key, before: cur.before, after: getItems(key) }])
           break
       }
-      if (useAnnotUI.getState().tempEraser) useAnnotUI.setState({ tempEraser: false })
+      if (useAnnotUI.getState().tempTool) useAnnotUI.setState({ tempTool: null })
       saveSoon()
     }
 
@@ -945,9 +892,9 @@ function Editor({
         e.preventDefault()
       }
     }
-    // A pen that reports no hover lands while the page may still pan natively (touch-action is unset
-    // until a pen is around). Cancelling its touchstart keeps the browser from turning the stroke into a
-    // scroll; if it does anyway, pointercancel drops the stroke.
+    // The pen lands where the page may pan natively: always when it never reported hover, and when palms
+    // are not rejected (the page keeps panning for the fingers then). Cancelling its touchstart keeps the
+    // browser from turning the stroke into a scroll; if it does anyway, pointercancel drops the stroke.
     const noPenScroll = (e: TouchEvent) => {
       if (!e.cancelable) return
       const stylus = [...e.changedTouches].some((t) => (t as Touch & { touchType?: string }).touchType === 'stylus')
@@ -964,10 +911,8 @@ function Editor({
     host.addEventListener('pointercancel', onUp, capture)
     root.addEventListener('pointerleave', onLeave)
     host.addEventListener('contextmenu', noMenu, capture)
-    if (penOnly) {
-      host.addEventListener('click', noPenClick, true)
-      host.addEventListener('touchstart', noPenScroll, { capture: true, passive: false })
-    }
+    host.addEventListener('touchstart', noPenScroll, { capture: true, passive: false })
+    if (penOnly) host.addEventListener('click', noPenClick, true)
     return () => {
       host.removeEventListener('pointerdown', onDown, capture)
       host.removeEventListener('pointermove', onMove, capture)
@@ -987,7 +932,7 @@ function Editor({
   }, [key, songId, rootRef, penOnly])
 
   const grid = useSettings((s) => s.s.annotations.grid)
-  const activeTool = tempEraser ? 'eraser' : tool
+  const activeTool = tempTool ?? tool
   // Reading: the mouse is not a drawing tool here, so it keeps its normal cursor.
   const cursor = penOnly
     ? undefined
@@ -1010,7 +955,7 @@ function Editor({
         ref={cursorRef}
         className="pointer-events-none absolute left-0 top-0 hidden rounded-full border-2 border-red-500/70 bg-red-500/10 shadow-[0_0_0_1px_rgba(255,255,255,0.8)]"
       />
-      {selRect && activeTool === 'select' && <SelectionBox r={selRect} />}
+      {selRect && <SelectionBox r={selRect} />}
       {editing && <TextEditor key={`${editing.id ?? ''}:${editing.at.x}:${editing.at.y}`} edit={editing} box={box} songLayer={layers.current} />}
     </div>
   )

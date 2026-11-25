@@ -26,7 +26,13 @@ zustand, pdf.js (`src/files/pdf.ts`), pdf-lib, abcjs, fflate, lucide-react icons
 - `src/annotations/` `AnnotationLayer.tsx` (one per page; `input` = `all` in Annotate mode, `pen` while reading,
   `none` under performance lock), `pen.ts` (pen presence: pure reducer `penReduce` + `usePenPresence`; `usePen`
   `awake` shows the quick palette, `present` makes the stage ignore touches), `store.ts` (items, undo history per
-  opened song). A pen always writes; fingers, keys and pedals always navigate through the user's bindings.
+  opened song; `onHistoryStep` tells the viewer which pages an undo/redo changed, `viewer/undoReveal.ts` picks the
+  page to show; `tempTool` is the tool a pen's eraser end or side button stands for while held, the side button
+  per `annotations.penButton`), `penButton.ts` (Android Chromium keeps a button-held stroke to itself: an
+  invisible selectable sheet per page reads its path back). A pen always writes; fingers, keys and pedals always
+  navigate through the user's bindings. Fingers that don't draw are never handled by the layer: the browser
+  scrolls natively (the viewer's `touch-action`), and a pen's contact is kept from panning by `touch-action: none`
+  while it is present and by cancelling its `touchstart`.
 - `src/chordpro/` parser + renderer, `src/music/chords.ts` chord parsing/transposition.
 - `src/scan/` camera scanner (lazy; `openScanner()`/`scanToNewSong()` in `launch.tsx`; image work in a worker).
   `src/faces/` face gestures (pure detector in `gestures.ts`; MediaPipe loads only when used).

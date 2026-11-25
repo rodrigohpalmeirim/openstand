@@ -26,6 +26,18 @@ describe('mergeSettings', () => {
     expect(s.visibleGroups).toEqual(DEFAULT_SETTINGS.visibleGroups)
   })
 
+  it('gives existing installs the default pen side button and repairs values it does not know', () => {
+    expect(DEFAULT_SETTINGS.annotations.penButton).toBe('eraser')
+    // Saved before the setting existed.
+    expect(mergeSettings({ annotations: { stylusOnly: true } }).annotations).toMatchObject({ stylusOnly: true, penButton: 'eraser' })
+    expect(mergeSettings({ annotations: { penButton: 'select' } }).annotations.penButton).toBe('select')
+    expect(mergeSettings({ annotations: { penButton: 'none' } }).annotations.penButton).toBe('none')
+    // From a newer version, or a damaged file.
+    expect(mergeSettings({ annotations: { penButton: 'lasso' } }).annotations.penButton).toBe('eraser')
+    expect(mergeSettings({ annotations: { penButton: 2 } }).annotations.penButton).toBe('eraser')
+    expect(mergeSettings({ annotations: { penButton: null } }).annotations.penButton).toBe('eraser')
+  })
+
   it('replaces arrays instead of merging them', () => {
     const s = mergeSettings({ listFields: ['albums'] })
     expect(s.listFields).toEqual(['albums'])
@@ -64,7 +76,7 @@ describe('migrateSettings', () => {
   it('upgrades v1 space-bar bindings stored by key', () => {
     const v1 = { pageTurn: { keys: [{ key: ' ', action: 'nextPage' }, { key: 'Spacebar', action: 'nextPage', long: true }] } }
     const s = migrateSettings(v1, 1)
-    expect(s.pageTurn.keys).toEqual([
+    expect(s.pageTurn.keys.slice(0, 2)).toEqual([
       { key: 'Space', action: 'nextPage' },
       { key: 'Space', action: 'nextPage', long: true },
     ])
@@ -101,7 +113,43 @@ describe('migrateSettings', () => {
   it('gives new installs the new defaults', () => {
     expect(DEFAULT_SETTINGS.pageTurn.twoFingerTap).toBe('undoAnnotation')
     expect(DEFAULT_SETTINGS.pageTurn.threeFingerTap).toBe('redoAnnotation')
-    expect(SETTINGS_VERSION).toBe(3)
+    expect(SETTINGS_VERSION).toBe(4)
+  })
+
+  const UNDO_KEYS = [
+    { key: 'Ctrl+KeyZ', action: 'undoAnnotation' },
+    { key: 'Meta+KeyZ', action: 'undoAnnotation' },
+    { key: 'Ctrl+Shift+KeyZ', action: 'redoAnnotation' },
+    { key: 'Meta+Shift+KeyZ', action: 'redoAnnotation' },
+    { key: 'Ctrl+KeyY', action: 'redoAnnotation' },
+  ]
+
+  it('binds undo and redo to the usual shortcuts by default', () => {
+    expect(DEFAULT_SETTINGS.pageTurn.keys.filter((k) => /Annotation$/.test(k.action))).toEqual(UNDO_KEYS)
+  })
+
+  it('appends the undo and redo shortcuts to a key list saved before v4', () => {
+    const own = [{ key: 'PageDown', action: 'nextPage' }, { key: 'KeyZ', action: 'resetZoom' }]
+    const s = migrateSettings({ pageTurn: { keys: own } }, 3)
+    expect(s.pageTurn.keys).toEqual([...own, ...UNDO_KEYS])
+    // Older data goes through every step, and an emptied list gets them too.
+    expect(migrateSettings({ pageTurn: { keys: [{ key: ' ', action: 'nextPage' }] } }, 1).pageTurn.keys).toEqual([{ key: 'Space', action: 'nextPage' }, ...UNDO_KEYS])
+    expect(migrateSettings({ pageTurn: { keys: [] } }, 3).pageTurn.keys).toEqual(UNDO_KEYS)
+  })
+
+  it('leaves a shortcut alone that is already bound, whatever it does', () => {
+    const own = [
+      { key: 'Ctrl+KeyZ', action: 'prevPage' },
+      { key: 'Ctrl+KeyY', action: 'nextPage', long: true },
+    ]
+    const s = migrateSettings({ pageTurn: { keys: own } }, 3)
+    expect(s.pageTurn.keys).toEqual([...own, UNDO_KEYS[1], UNDO_KEYS[2], UNDO_KEYS[3]])
+  })
+
+  it('does not add the shortcuts again to data already at the current version', () => {
+    // Someone who removed them after the upgrade keeps them removed.
+    const own = [{ key: 'PageDown', action: 'nextPage' }]
+    expect(migrateSettings({ pageTurn: { keys: own } }, SETTINGS_VERSION).pageTurn.keys).toEqual(own)
   })
 
   it('is a no-op merge for current data', () => {

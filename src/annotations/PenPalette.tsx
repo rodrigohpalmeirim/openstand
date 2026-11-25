@@ -3,17 +3,17 @@
  * wakes when a pen comes near (see pen.ts), offers the few things worth changing between two notes and
  * goes back to sleep. Everything else stays in the annotation mode, behind "More tools".
  */
-import { Ellipsis, GripVertical, Pencil, Plus, Redo2, Undo2 } from 'lucide-react'
+import { Ellipsis, GripVertical, Pencil, Plus, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useSettings } from '../state/settings'
 import { useViewer } from '../state/viewer'
 import { cx, Slider } from '../ui/primitives'
 import { DarkPop } from '../viewer/dark'
 import { Swatch, ToolIcon } from './AnnotationToolbar'
-import { applyStyle, setTool } from './ops'
+import { applyStyle, deleteSelection, setTool } from './ops'
 import { clampPalette, DEFAULT_PALETTE_POS, normalisePalette, placePalette, type Area, type Px, type Size } from './palettePos'
 import { holdAwake, pokePen, usePen } from './pen'
-import { redo, undo, useAnnotHistory, useAnnotUI } from './store'
+import { clearSelection, redo, undo, useAnnotHistory, useAnnotUI } from './store'
 import { PALETTE, SIZE_RANGE, TOOL_LABEL, toolConfig, type ToolId } from './tools'
 
 const TOOLS: ToolId[] = ['pen', 'highlighter', 'eraser', 'select', 'text']
@@ -84,11 +84,13 @@ export function PenPalette({ compact }: { compact: boolean }) {
 function Palette({ shown, compact }: { shown: boolean; compact: boolean }) {
   const a = useSettings((s) => s.s.annotations)
   const toolbar = useViewer((v) => v.toolbar)
-  const tempEraser = useAnnotUI((s) => s.tempEraser)
+  const tempTool = useAnnotUI((s) => s.tempTool)
+  const hasSelection = useAnnotUI((s) => !!s.selection)
   // While re-editing a text, colour and size show (and change, see applyStyle) that text's own style.
   const editStyle = useAnnotUI((s) => (s.editing?.id ? s.editing.style : undefined))
   const { canUndo, canRedo } = useAnnotHistory()
-  const tool: ToolId = tempEraser ? 'eraser' : a.tool
+  // The pen's eraser end or side button shows as the tool it stands for while it is held.
+  const tool: ToolId = tempTool ?? a.tool
   const styleTool: ToolId = editStyle ? 'text' : tool
   const cfg = editStyle ? { ...toolConfig('text', a.tools), ...editStyle } : toolConfig(tool, a.tools)
   const pos = a.palettePos ?? DEFAULT_PALETTE_POS
@@ -190,6 +192,8 @@ function Palette({ shown, compact }: { shown: boolean; compact: boolean }) {
   useEffect(() => (busy ? holdAwake() : undefined), [busy])
 
   const pickTool = (t: ToolId, el?: HTMLElement) => {
+    // Turning to a tool is turning away from what was selected (its size is the tool's, not the selection's).
+    if (t !== 'select') clearSelection()
     if (el && t === tool && hasSize(t)) return togglePop('size', el)
     setPop(null)
     setTool(t)
@@ -304,6 +308,12 @@ function Palette({ shown, compact }: { shown: boolean; compact: boolean }) {
         <PB label="Colour" disabled={!hasColor(styleTool)} popup={pop?.kind === 'color'} onClick={(el) => togglePop('color', el)}>
           <span className="size-6 rounded-full border-2 border-white/80 shadow" style={{ background: cfg.color, opacity: Math.max(0.35, cfg.opacity) }} />
         </PB>
+        {/* A selection (the select tool's, or the pen's side button's) can be dragged on the page; this is the one thing it needs from here. */}
+        {hasSelection && (
+          <PB label="Delete selection" onClick={deleteSelection}>
+            <Trash2 className="size-[18px]" />
+          </PB>
+        )}
         {!compact && <Sep />}
 
         <PB label="Undo" disabled={!canUndo} onClick={() => undo()}>

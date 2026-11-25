@@ -238,6 +238,8 @@ export interface Settings {
     pressure: boolean
     /** Ignore touches while a stylus is in use, and large (palm-sized) contacts. */
     palmRejection: boolean
+    /** What the pen does while its side (barrel) button is held. Its eraser end always erases. */
+    penButton: PenButton
     /** Ink smoothing: 0 off, 1 light, 2 medium, 3 strong. */
     smoothing: number
     /** Last used tool and per-tool settings (overrides of DEFAULT_TOOLS). */
@@ -286,6 +288,18 @@ export interface Settings {
     autoCrop: boolean
   }
 }
+
+export const PEN_BUTTONS = ['eraser', 'select', 'none'] as const
+export type PenButton = (typeof PEN_BUTTONS)[number]
+
+/** Undo and redo on the usual shortcuts (added in v4; `Meta` is ⌘ on Apple keyboards). */
+const UNDO_KEYS: KeyBinding[] = [
+  { key: 'Ctrl+KeyZ', action: 'undoAnnotation' },
+  { key: 'Meta+KeyZ', action: 'undoAnnotation' },
+  { key: 'Ctrl+Shift+KeyZ', action: 'redoAnnotation' },
+  { key: 'Meta+Shift+KeyZ', action: 'redoAnnotation' },
+  { key: 'Ctrl+KeyY', action: 'redoAnnotation' },
+]
 
 export const DEFAULT_SETTINGS: Settings = {
   theme: 'system',
@@ -367,6 +381,7 @@ export const DEFAULT_SETTINGS: Settings = {
       { key: 'KeyI', action: 'toggleNightMode' },
       { key: 'Backspace', action: 'goBack' },
       { key: 'Escape', action: 'closeSong' },
+      ...UNDO_KEYS,
     ],
   },
 
@@ -423,6 +438,7 @@ export const DEFAULT_SETTINGS: Settings = {
     showWhilePerforming: true,
     pressure: true,
     palmRejection: true,
+    penButton: 'eraser',
     smoothing: 2,
     tool: 'pen',
     tools: {},
@@ -495,7 +511,11 @@ function sanitize(s: Settings): Settings {
       threeFingerTap: fixAction(pt.threeFingerTap),
     },
     faceGestures: sanitizeFaceGestures(fg, fixAction),
-    annotations: { ...s.annotations, palettePos: { x: Math.min(1, Math.max(0, s.annotations.palettePos.x)), y: Math.min(1, Math.max(0, s.annotations.palettePos.y)) } },
+    annotations: {
+      ...s.annotations,
+      penButton: PEN_BUTTONS.includes(s.annotations.penButton) ? s.annotations.penButton : DEFAULT_SETTINGS.annotations.penButton,
+      palettePos: { x: Math.min(1, Math.max(0, s.annotations.palettePos.x)), y: Math.min(1, Math.max(0, s.annotations.palettePos.y)) },
+    },
     // Nashville numbers used to be a separate switch; they are now one of the note namings.
     text: s.text.nashville ? { ...s.text, naming: 'nashville', nashville: false } : s.text,
   }
@@ -544,7 +564,7 @@ export function mergeSettings(patch: unknown): Settings {
   return sanitize(deepMerge(DEFAULT_SETTINGS, patch))
 }
 
-export const SETTINGS_VERSION = 3
+export const SETTINGS_VERSION = 4
 
 type Raw = Record<string, unknown>
 /** Step n upgrades data written by version n to n + 1. Only structural changes need a step. */
@@ -565,6 +585,14 @@ const MIGRATIONS: Record<number, (s: Raw) => Raw> = {
     if (pt.twoFingerTap === 'resetZoom') next.twoFingerTap = 'undoAnnotation'
     if (pt.threeFingerTap === 'toggleAnnotate') next.threeFingerTap = 'redoAnnotation'
     return { ...s, pageTurn: next }
+  },
+  // v4 added undo and redo on Ctrl/⌘+Z and Ctrl+Y. The key list is stored whole, so existing installs get
+  // them appended; a shortcut the user already gave to something stays theirs.
+  3: (s) => {
+    const pt = s.pageTurn as { keys?: ({ key?: unknown } | null)[] } | undefined
+    if (!Array.isArray(pt?.keys)) return s
+    const bound = new Set(pt.keys.map((k) => k?.key))
+    return { ...s, pageTurn: { ...pt, keys: [...pt.keys, ...UNDO_KEYS.filter((k) => !bound.has(k.key))] } }
   },
 }
 

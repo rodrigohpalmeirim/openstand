@@ -45,7 +45,7 @@ import { settings, useSettings } from '../state/settings'
 import { confirmDialog, cx, promptDialog, Segmented, Slider, toast, Toggle, useMenu } from '../ui/primitives'
 import { DarkPop } from '../viewer/dark'
 import { runAction } from '../viewer/actions'
-import { claimKey } from '../viewer/input'
+import { claimKey, keyHint } from '../viewer/input'
 import { itemSize } from './geometry'
 import { GRID_RANGE } from './grid'
 import { addLayer, countLayerItems, deleteLayer, moveLayer, renameLayer, setCurrentLayer, setLayerVisible, useSongLayers } from './layers'
@@ -69,8 +69,9 @@ import {
 import { StampGlyph } from './StampGlyph'
 import { STAMP_GROUPS, STAMPS } from './stamps'
 import { clampMeasures } from './staff'
-import { flush, getItems, historySize, NO_PAGE, redo, undo, useAnnotHistory, useAnnotUI, usePageItems, visibleKeys } from './store'
-import { isShapeTool, MEASURES_RANGE, PALETTE, SIZE_RANGE, SHAPE_TOOLS, TOOL_KEYS, TOOL_LABEL, toolConfig, type AnnotationPreset, type ShapeTool, type ToolConfig, type ToolId } from './tools'
+import { swallowsButtonStrokes } from './penButton'
+import { flush, getItems, historySize, NO_PAGE, redo, undo, undoAll, useAnnotHistory, useAnnotUI, usePageItems, visibleKeys } from './store'
+import { isShapeTool, MEASURES_RANGE, PALETTE, PEN_BUTTON_OPTIONS, SIZE_RANGE, SHAPE_TOOLS, TOOL_KEYS, TOOL_LABEL, toolConfig, type AnnotationPreset, type ShapeTool, type ToolConfig, type ToolId } from './tools'
 
 /* ------------------------------------------------------------------ Icons */
 
@@ -709,7 +710,7 @@ function MorePopover({ anchor, open, onClose, songId, onPresets, onGrid, selecti
           const n = historySize()
           if (!n) return toast(`No changes since this ${terms.song} was opened`)
           if (await confirmDialog({ title: 'Revert all changes?', message: `Undo all ${n} change${n > 1 ? 's' : ''} made since this ${terms.song} was opened.`, confirmLabel: 'Revert', danger: true }))
-            while (undo());
+            undoAll()
         }}
       >
         <Undo2 className="size-4 text-muted" /> Revert changes…
@@ -725,6 +726,11 @@ function MorePopover({ anchor, open, onClose, songId, onPresets, onGrid, selecti
         <Row label="Palm rejection">
           <Toggle checked={a.palmRejection} onChange={(v) => setA({ palmRejection: v })} label="Palm rejection" />
         </Row>
+        <div className="py-1.5 text-sm">
+          <div className="mb-1.5 text-muted">Pen side button</div>
+          <Segmented size="sm" className="w-full" label="Pen side button" value={a.penButton} onChange={(v) => setA({ penButton: v })} options={PEN_BUTTON_OPTIONS} />
+          {swallowsButtonStrokes() && <div className="mt-1 text-xs text-faint">Hold it before the pen touches the screen.</div>}
+        </div>
         <div className="py-1.5 text-sm">
           <div className="mb-1.5 text-muted">Ink smoothing</div>
           <Segmented
@@ -766,9 +772,15 @@ const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 
 export function AnnotationToolbar({ song, onDone }: { song: Song; onDone: () => void }) {
   const a = useSettings((s) => s.s.annotations)
-  const tempEraser = useAnnotUI((s) => s.tempEraser)
+  const tempTool = useAnnotUI((s) => s.tempTool)
   const selection = useAnnotUI((s) => s.selection)
   const { canUndo, canRedo } = useAnnotHistory()
+  const boundKeys = useSettings((s) => s.s.pageTurn.keys)
+  /** " (Ctrl + Z)" for a tooltip, from the user's key bindings. */
+  const hint = (action: 'undoAnnotation' | 'redoAnnotation') => {
+    const k = keyHint(action, boundKeys)
+    return k ? ` (${k})` : ''
+  }
   // Phones and portrait tablets get two rows (tools / options) instead of one row that would hide
   // tools off-screen; short landscape screens keep one compact row to save drawing height.
   const twoRow = useMedia('(max-width: 1199px) and (min-height: 501px)')
@@ -777,7 +789,8 @@ export function AnnotationToolbar({ song, onDone }: { song: Song; onDone: () => 
   // Short landscape phones keep one row; with a selection some buttons move into More.
   const shortRow = useMedia('(max-width: 1199px)') && !twoRow
   const layers = useSongLayers(song.id)
-  const tool: ToolId = tempEraser ? 'eraser' : a.tool
+  // The pen's eraser end or side button shows as the tool it stands for while it is held.
+  const tool: ToolId = tempTool ?? a.tool
   // While re-editing a text, the options show (and change, see applyStyle) that text's own style.
   const editStyle = useAnnotUI((s) => (s.editing?.id ? s.editing.style : undefined))
   const cfg = useMemo(() => (editStyle ? { ...toolConfig('text', a.tools), ...editStyle } : toolConfig(tool, a.tools)), [editStyle, tool, a.tools])
@@ -820,7 +833,7 @@ export function AnnotationToolbar({ song, onDone }: { song: Song; onDone: () => 
   // Leaving annotation mode: drop the selection and save.
   useEffect(() => {
     return () => {
-      useAnnotUI.setState({ selection: null, tempEraser: false })
+      useAnnotUI.setState({ selection: null, tempTool: null })
       // Let an open text editor commit first.
       setTimeout(() => {
         useAnnotUI.setState({ editing: null })
@@ -838,12 +851,8 @@ export function AnnotationToolbar({ song, onDone }: { song: Song; onDone: () => 
       const mod = e.ctrlKey || e.metaKey
       const sel = !!useAnnotUI.getState().selection
       let handled = true
-      if (mod && e.code === 'KeyZ') {
-        if (e.shiftKey) doRedo()
-        else doUndo()
-      }
-      else if (mod && e.code === 'KeyY') doRedo()
-      else if (mod && e.code === 'KeyC') {
+      // Undo and redo are not here: they are the user's key bindings (Ctrl+Z… by default), like every action.
+      if (mod && e.code === 'KeyC') {
         const n = copySelection()
         if (n) toast(n > 1 ? `${n} annotations copied` : '1 annotation copied')
       } else if (mod && e.code === 'KeyX') copySelection(true)
@@ -899,12 +908,12 @@ export function AnnotationToolbar({ song, onDone }: { song: Song; onDone: () => 
   const sizeDot = Math.max(3, Math.min(18, styleTool === 'eraser' ? cfg.size / 5 : styleTool === 'text' || styleTool === 'stamp' ? cfg.size / 4 : cfg.size * (styleTool === 'highlighter' ? 0.4 : 1.4)))
 
   const undoBtn = (
-    <TB label="Undo (Ctrl+Z)" disabled={!canUndo} onClick={doUndo}>
+    <TB label={`Undo${hint('undoAnnotation')}`} disabled={!canUndo} onClick={doUndo}>
       <Undo2 className="size-[18px]" />
     </TB>
   )
   const redoBtn = (
-    <TB label="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={doRedo}>
+    <TB label={`Redo${hint('redoAnnotation')}`} disabled={!canRedo} onClick={doRedo}>
       <Redo2 className="size-[18px]" />
     </TB>
   )

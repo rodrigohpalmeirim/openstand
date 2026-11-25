@@ -81,7 +81,10 @@ describe('settings export/import', () => {
 
   it('migrates older exports', () => {
     const json = JSON.stringify({ app: 'openstand', kind: 'settings', version: 1, settings: { pageTurn: { keys: [{ key: ' ', action: 'nextPage' }] } } })
-    expect(settingsFromJSON(json, DEFAULT_SETTINGS).pageTurn.keys).toEqual([{ key: 'Space', action: 'nextPage' }])
+    const keys = settingsFromJSON(json, DEFAULT_SETTINGS).pageTurn.keys
+    expect(keys[0]).toEqual({ key: 'Space', action: 'nextPage' })
+    // Like an older install, an older export gets the shortcuts added since (v4: undo and redo).
+    expect(keys.slice(1).map((k) => k.key)).toEqual(['Ctrl+KeyZ', 'Meta+KeyZ', 'Ctrl+Shift+KeyZ', 'Meta+Shift+KeyZ', 'Ctrl+KeyY'])
   })
 
   it('rejects other files with a readable error', () => {

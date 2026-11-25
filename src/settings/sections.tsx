@@ -26,6 +26,8 @@ import { LibrarySyncSettings } from '../libsync/ui/LibrarySyncSettings'
 import { MidiSettings } from '../midi/MidiSettings'
 import { useTerms, type Terms } from '../library/browse/terms'
 import { NAMINGS } from '../music/chords'
+import { swallowsButtonStrokes } from '../annotations/penButton'
+import { PEN_BUTTON_OPTIONS } from '../annotations/tools'
 import { DEFAULT_SETTINGS, useSettings, type Settings } from '../state/settings'
 import { SyncSettings } from '../sync/SyncSettings'
 import { cx } from '../ui/primitives'
@@ -222,7 +224,7 @@ const display = (t: Terms): SectionDef => ({
   summary: 'Page layout, night mode, screen',
   reset: () => {
     resetKeys('display')()
-    resetIn('annotations', ['showWhilePerforming', 'stylusOnly', 'palmRejection', 'pressure', 'smoothing'])()
+    resetIn('annotations', ['showWhilePerforming', 'stylusOnly', 'palmRejection', 'penButton', 'pressure', 'smoothing'])()
   },
   groups: [
     {
@@ -288,6 +290,13 @@ const display = (t: Terms): SectionDef => ({
         toggleItem('annotations.showWhilePerforming', 'Show annotations', 'Your markings are shown on the pages. While you write with a pen they always are.'),
         toggleItem('annotations.stylusOnly', 'Draw with stylus only', 'In Annotate mode, fingers keep navigating and only a pen draws. While reading, only a pen ever draws.', 'pen finger'),
         toggleItem('annotations.palmRejection', 'Palm rejection', 'Ignores your hand on the page while a pen touches or hovers over the screen.', 'stylus'),
+        segItem(
+          'annotations.penButton',
+          'Pen side button',
+          PEN_BUTTON_OPTIONS,
+          `What the pen does while its side button is held; it goes back to your tool when you let go. The eraser end of a pen always erases.${swallowsButtonStrokes() ? ' In Chrome on Android, hold the button before the pen touches the screen.' : ''}`,
+          'stylus barrel s pen eraser lasso',
+        ),
         toggleItem('annotations.pressure', 'Pressure-sensitive pen', 'Line width follows pen pressure.', 'stylus'),
         segItem('annotations.smoothing', 'Ink smoothing', [
           { value: 0, label: 'Off' },

@@ -546,6 +546,45 @@ export function eraseStroke(stroke: StrokeAnnotation, center: Vec, radius: numbe
   return pieces
 }
 
+/**
+ * Sweep an eraser from `from` to `to` (normalised) over `items`: `stroke` cuts ink where it passes, any
+ * other mode (and any other item) removes what it touches. Walks the segment so a fast sweep skips nothing.
+ * Items `erasable` rejects (hidden layers) are kept. Returns null when nothing changed.
+ */
+export function eraseAlong(
+  items: Annotation[],
+  from: Vec,
+  to: Vec,
+  o: { radius: number; mode: 'stroke' | 'object' | 'box'; aspect: number; erasable?: (it: Annotation) => boolean; newId: () => string },
+): Annotation[] | null {
+  const lp = toLocal(from, o.aspect)
+  const cp = toLocal(to, o.aspect)
+  const steps = Math.max(1, Math.ceil(dist(lp, cp) / Math.max(o.radius / 2, 1e-4)))
+  let work = items
+  let changed = false
+  for (let s = 1; s <= steps; s++) {
+    const c = fromLocal({ x: lp.x + ((cp.x - lp.x) * s) / steps, y: lp.y + ((cp.y - lp.y) * s) / steps }, o.aspect)
+    const next: Annotation[] = []
+    for (const it of work) {
+      if (o.erasable && !o.erasable(it)) {
+        next.push(it)
+        continue
+      }
+      if (o.mode === 'stroke' && (it.type === 'pen' || it.type === 'highlighter')) {
+        const pieces = eraseStroke(it, c, o.radius, o.aspect, o.newId)
+        if (pieces === null) next.push(it)
+        else {
+          next.push(...pieces)
+          changed = true
+        }
+      } else if (hitTest(it, c, o.radius, o.aspect)) changed = true
+      else next.push(it)
+    }
+    work = next
+  }
+  return changed ? work : null
+}
+
 export const roundPoint = (p: Vec): Point => (p.p === undefined ? { x: round(p.x), y: round(p.y) } : { x: round(p.x), y: round(p.y), p: round(p.p, 2) })
 
 /* ------------------------------------------------------------- Transforms */

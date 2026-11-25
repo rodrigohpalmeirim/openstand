@@ -265,6 +265,23 @@ export function replacePage(key: string, items: Annotation[]) {
   if (history.forget(key)) syncHistory()
 }
 
+/**
+ * Told the pages (keys) an undo or redo just changed, once per step however it was triggered: a button, a
+ * key, a gesture. The viewer listens to bring the change on screen.
+ */
+type StepListener = (keys: string[]) => void
+const stepListeners = new Set<StepListener>()
+export function onHistoryStep(fn: StepListener): () => void {
+  stepListeners.add(fn)
+  return () => stepListeners.delete(fn)
+}
+/** Set while several steps run as one (`undoAll`): their pages are reported together at the end. */
+let batch: Set<string> | null = null
+function stepped(keys: string[]) {
+  if (batch) for (const k of keys) batch.add(k)
+  else if (keys.length) stepListeners.forEach((f) => f(keys))
+}
+
 export function undo(): string | undefined {
   const c = history.undo()
   if (!c) return
@@ -273,6 +290,7 @@ export function undo(): string | undefined {
   c.effect?.undo()
   clearSelection()
   syncHistory()
+  stepped(c.changes.map((ch) => ch.key))
   return c.label
 }
 
@@ -284,7 +302,21 @@ export function redo(): string | undefined {
   c.effect?.redo()
   clearSelection()
   syncHistory()
+  stepped(c.changes.map((ch) => ch.key))
   return c.label
+}
+
+/** Undo everything in the history as one step. Returns how many steps that was. */
+export function undoAll(): number {
+  const keys = (batch = new Set<string>())
+  let n = 0
+  try {
+    while (undo()) n++
+  } finally {
+    batch = null
+  }
+  stepped([...keys])
+  return n
 }
 
 export function resetHistory() {
@@ -349,11 +381,16 @@ interface AnnotUI {
   editing: TextEdit | null
   /** Page that last received input (paste target, keyboard nudges). */
   activeKey: string | null
-  /** Temporary tool (stylus eraser end / barrel button). */
-  tempEraser: boolean
+  /**
+   * The tool a pen uses instead of the current one for as long as its hardware says so: its eraser end, or
+   * its side button (which does what `annotations.penButton` says). Null: the current tool.
+   */
+  tempTool: TempTool | null
 }
 
-export const useAnnotUI = create<AnnotUI>(() => ({ selection: null, editing: null, activeKey: null, tempEraser: false }))
+export type TempTool = 'eraser' | 'select'
+
+export const useAnnotUI = create<AnnotUI>(() => ({ selection: null, editing: null, activeKey: null, tempTool: null }))
 
 export function setSelection(key: string, ids: string[]) {
   useAnnotUI.setState({ selection: ids.length ? { key, ids } : null, activeKey: key })
